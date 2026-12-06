@@ -1,0 +1,58 @@
+@import "tailwindcss";
+
+/* Self-hosted — OFL-licensed, served from /fonts, never fetched from a
+   third-party font CDN at runtime. See /fonts/OFL.txt for the license. */
+@font-face {
+  font-family: 'Pirata One';
+  src: url('/fonts/PirataOne-Regular.ttf') format('truetype');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@theme {
+  /* Self-hosted-safe stacks: no remote font request, clean system fallback. */
+  --font-mono: 'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  --font-sans: Inter, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-display: 'Pirata One', Georgia, 'Times New Roman', serif;
+
+  --color-ink: #0b0b0c;
+  --color-line: #232326;
+  --color-crimson: #b91c1c;
+  --color-crimson-bright: #ef4444;
+  --color-paper: #e4e4e7;
+  --color-paper-dim: #8b8b92;
+}
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+  }
+  body {
+    background-color: var(--color-ink);
+    color: var(--color-paper);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    overflow-x: hidden;
+  }
+  ::selection {
+    background-color: var(--color-crimson);
+    color: white;
+  }
+  a {
+    text-underline-offset: 3px;
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-crimson-bright);
+    outline-offset: 2px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
