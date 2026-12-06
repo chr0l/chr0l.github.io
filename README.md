@@ -1,5 +1,24 @@
-# Vue 3 + Vite
+# chr0l.github.io
 
-This template should help get you started developing with Vue 3 in Vite. The template uses Vue 3 `<script setup>` SFCs, check out the [script setup docs](https://v3.vuejs.org/api/sfc-script-setup.html#sfc-script-setup) to learn more.
+Personal portfolio and writeups site for chr0l — offensive security research: red teaming, reverse engineering, privacy engineering, and applied cryptography.
 
-Learn more about IDE Support for Vue in the [Vue Docs Scaling up Guide](https://vuejs.org/guide/scaling-up/tooling.html#ide-support).
+Built with Vue 3, Vite, and Tailwind CSS.
+
+## Development
+
+```bash
+npm install
+npm run dev      # local dev server
+npm run build    # production build to dist/
+npm run preview  # preview the production build
+```
+
+## Writeups
+
+New writeups live under `src/writeups/`, with their listing metadata in `src/data/writeups.js` and routes registered in `src/router/index.js`.
+
+## Deployment
+
+Pushes to `main` trigger `.github/workflows/deploy.yml`, which builds the site with Vite and deploys `dist/` to GitHub Pages via `actions/deploy-pages`.
+
+For this to take effect, the repository's **Settings → Pages → Build and deployment → Source** must be set to **GitHub Actions** (not "Deploy from a branch").
