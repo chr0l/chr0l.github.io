@@ -3,6 +3,22 @@
 // opens in a new tab.
 export const writeups = [
   {
+    title: 'How to audit a lending protocol, part 2: where they actually break',
+    tag: 'Smart Contracts · Lending · Mid level',
+    summary:
+      'Seven attack classes behind real lending exploits (oracles, empty markets, missing health checks, reentrancy, liquidation, interest, config), with incidents and a Foundry invariant harness.',
+    date: '2026-12-10',
+    href: '/writeups/lending-audit-2',
+  },
+  {
+    title: 'How to audit a lending protocol, part 1: the mental model and the workflow',
+    tag: 'Smart Contracts · Lending · Beginner',
+    summary:
+      'Share and index accounting, health factor, liquidation, the invariants to write before reading code, and a step-by-step audit workflow.',
+    date: '2026-12-10',
+    href: '/writeups/lending-audit-1',
+  },
+  {
     title: 'One-Time Pad: the only cipher with a proof, and the two mistakes that erase it',
     tag: 'Cryptography · Applied Crypto Lab',
     summary:

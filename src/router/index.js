@@ -4,6 +4,16 @@ import Home from '../components/Home.vue'
 const routes = [
   { path: '/', name: 'home', component: Home },
   {
+    path: '/writeups/lending-audit-1',
+    name: 'lending-audit-1',
+    component: () => import('../writeups/LendingAudit1.vue'),
+  },
+  {
+    path: '/writeups/lending-audit-2',
+    name: 'lending-audit-2',
+    component: () => import('../writeups/LendingAudit2.vue'),
+  },
+  {
     path: '/writeups/rsa-2048',
     name: 'rsa-2048',
     component: () => import('../writeups/Rsa2048.vue'),

@@ -2,7 +2,6 @@
 import { computed } from 'vue'
 
 const props = defineProps({
-  index: { type: String, required: true },
   title: { type: String, required: true },
   tag: { type: String, required: true },
   summary: { type: String, required: true },
@@ -11,6 +10,12 @@ const props = defineProps({
 })
 
 const isInternal = computed(() => props.href.startsWith('/'))
+const nice = computed(() => {
+  if (!props.date) return ''
+  const d = new Date(props.date + 'T00:00:00Z')
+  return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })
+})
+const kind = computed(() => props.tag.split('·')[0].trim())
 </script>
 
 <template>
@@ -20,28 +25,15 @@ const isInternal = computed(() => props.href.startsWith('/'))
     :href="!isInternal ? (href || undefined) : undefined"
     :target="!isInternal ? '_blank' : undefined"
     :rel="!isInternal ? 'noopener noreferrer' : undefined"
-    class="group flex cursor-pointer gap-5 border-l-2 border-transparent py-5 pl-4 transition-colors first:pt-0 hover:border-crimson-bright"
+    class="group grid cursor-pointer gap-2 py-7 sm:grid-cols-[10rem_1fr] sm:gap-8"
   >
-    <span class="shrink-0 font-mono text-xs text-paper-dim">{{ index }}</span>
-
-    <div class="min-w-0 flex-1">
-      <div class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-        <h3 class="font-medium text-paper transition-colors group-hover:text-crimson-bright">
-          {{ title }}
-        </h3>
-        <time v-if="date" class="shrink-0 font-mono text-xs text-paper-dim">{{ date }}</time>
-      </div>
-      <p class="mt-1 text-sm text-paper-dim">{{ summary }}</p>
-      <p class="mt-2 font-mono text-[0.7rem] uppercase tracking-wide text-paper-dim/70">
-        {{ tag }}
-      </p>
+    <div>
+      <time v-if="date" :datetime="date" class="font-mono text-xs text-paper-dim">{{ nice }}</time>
+      <p class="mt-1 font-mono text-[0.65rem] uppercase tracking-widest text-crimson-bright">{{ kind }}</p>
     </div>
-
-    <span
-      class="shrink-0 self-center text-crimson-bright opacity-0 transition-opacity group-hover:opacity-100"
-      aria-hidden="true"
-    >
-      &rarr;
-    </span>
+    <div class="max-w-2xl">
+      <h3 class="text-lg font-medium leading-snug text-paper transition-colors group-hover:text-crimson-bright">{{ title }}</h3>
+      <p class="mt-2 leading-relaxed text-paper-dim">{{ summary }}</p>
+    </div>
   </component>
 </template>

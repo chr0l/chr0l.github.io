@@ -22,6 +22,11 @@
   --color-crimson-bright: #ef4444;
   --color-paper: #e4e4e7;
   --color-paper-dim: #8b8b92;
+  --color-sev-c: #7f1d1d;
+  --color-sev-h: #dc2626;
+  --color-sev-m: #f59e0b;
+  --color-sev-l: #3b82f6;
+  --color-sev-v: #52525b;
 }
 
 @layer base {

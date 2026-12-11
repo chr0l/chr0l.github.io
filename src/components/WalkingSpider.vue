@@ -1,195 +1,449 @@
 <script setup>
+// A procedurally animated spider.
+//
+// Each of the 8 legs has a foot planted in page space. When the body moves
+// far enough that a foot falls behind its natural position, that leg lifts
+// and swings forward to a new spot slightly ahead of the body, the way real
+// spiders walk. Legs move in two alternating groups of four (the "alternating
+// tetrapod" gait real spiders use), drawn with two-bone inverse kinematics so
+// each leg bends at the knee. The body moves in short bursts with pauses and
+// scurries away from the cursor.
 import { ref, onMounted, onBeforeUnmount } from 'vue'
 
-const SIZE = 112 // rendered spider size, px
-const MARGIN = 70 // keep this far from viewport edges
-const SPEED = 46 // px/second while walking
-const MIN_PAUSE = 1400 // ms standing still before moving again
-const MAX_PAUSE = 4600
-const GAIT_DUR = '0.78s'
-const LEG_WIDTHS = [9, 6.2, 3.4, 1] // hip -> knee -> ankle -> foot
+const canvas = ref(null)
 
-// A tapered, filled leg blade with two joints (hip-knee-ankle-foot), so it
-// reads as an articulated leg rather than a single bent stick. `bend1`/
-// `bend2` nudge the two joints away from the straight hip-foot line (real
-// legs bend one way at the femur-patella joint and partly back at the
-// tibia-metatarsus joint); width shrinks from LEG_WIDTHS[0] at the hip to
-// near zero at the foot.
-function legPath(hip, foot, bend1, bend2) {
-  const dx = foot.x - hip.x
-  const dy = foot.y - hip.y
-  const len = Math.hypot(dx, dy)
-  const px = -dy / len
-  const py = dx / len
-  const at = (frac, bend) => ({ x: hip.x + dx * frac, y: hip.y + dy * frac + bend })
-  const pts = [hip, at(0.42, bend1), at(0.74, bend2), foot]
-  const side = (sign) =>
-    pts.map((p, i) => ({ x: p.x + sign * px * (LEG_WIDTHS[i] / 2), y: p.y + sign * py * (LEG_WIDTHS[i] / 2) }))
-  const f = (v) => v.toFixed(1)
-  const toStr = (arr) => arr.map((p) => `${f(p.x)} ${f(p.y)}`).join(' L ')
-  return `M ${toStr(side(1))} L ${toStr(side(-1).reverse())} Z`
+// ---- tuning -------------------------------------------------------------
+const MARGIN = 50
+const TURN_RATE = 5.5 // rad/s
+const ACCEL = 420 // px/s^2
+const FLEE_RADIUS = 120
+const FLEE_SPEED = 300
+
+// Legs, front to back. Angle is measured from the forward direction, reach is
+// the distance from hip to resting foot, hip is the attachment point on the
+// cephalothorax (body frame: +x forward, +y right).
+const LEG_DEFS = [
+  { hipX: 4, hipY: 3.5, angle: 0.62, reach: 40 },
+  { hipX: 1.5, hipY: 5, angle: 1.15, reach: 34 },
+  { hipX: -1.5, hipY: 5, angle: 1.95, reach: 32 },
+  { hipX: -4, hipY: 3.5, angle: 2.55, reach: 40 },
+]
+
+function rand(a, b) {
+  return a + Math.random() * (b - a)
+}
+function clamp(v, a, b) {
+  return Math.max(a, Math.min(b, v))
+}
+function angleDiff(a, b) {
+  let d = b - a
+  while (d > Math.PI) d -= Math.PI * 2
+  while (d < -Math.PI) d += Math.PI * 2
+  return d
 }
 
-// Legs drawn for a spider facing +x (rightward) at rest, so the rotation
-// angle computed from the travel vector can be applied directly with no
-// offset. `pivot` is the hip attachment point, used as the SMIL rotation
-// center so the whole tapered blade swings as one piece.
-const legSpecs = [
-  { hip: { x: 115, y: 90 }, foot: { x: 145, y: 35 }, bend1: -10, bend2: 4, phase: '0s' },
-  { hip: { x: 105, y: 90 }, foot: { x: 115, y: 25 }, bend1: -10, bend2: 4, phase: '0.39s' },
-  { hip: { x: 92, y: 90 }, foot: { x: 82, y: 25 }, bend1: -10, bend2: 4, phase: '0s' },
-  { hip: { x: 82, y: 90 }, foot: { x: 52, y: 35 }, bend1: -10, bend2: 4, phase: '0.39s' },
-  { hip: { x: 115, y: 110 }, foot: { x: 145, y: 165 }, bend1: 10, bend2: -4, phase: '0.39s' },
-  { hip: { x: 105, y: 110 }, foot: { x: 115, y: 175 }, bend1: 10, bend2: -4, phase: '0s' },
-  { hip: { x: 92, y: 110 }, foot: { x: 82, y: 175 }, bend1: 10, bend2: -4, phase: '0.39s' },
-  { hip: { x: 82, y: 110 }, foot: { x: 52, y: 165 }, bend1: 10, bend2: -4, phase: '0s' },
-]
+// ---- state --------------------------------------------------------------
+const spider = {
+  x: 0,
+  y: 0,
+  heading: 0,
+  speed: 0,
+  maxSpeed: 100,
+  mode: 'rest', // 'walk' | 'rest'
+  target: null,
+  restUntil: 0,
+  flee: false,
+  t: 0,
+}
 
-const legs = legSpecs.map((s) => ({
-  d: legPath(s.hip, s.foot, s.bend1, s.bend2),
-  pivot: `${s.hip.x} ${s.hip.y}`,
-  phase: s.phase,
-}))
+const legs = []
+for (let side of [-1, 1]) {
+  LEG_DEFS.forEach((d, i) => {
+    legs.push({
+      side,
+      index: i,
+      // alternating tetrapod: L1 R2 L3 R4 vs R1 L2 R3 L4
+      group: (i + (side === 1 ? 1 : 0)) % 2,
+      hip: { x: d.hipX, y: d.hipY * side },
+      rest: {
+        x: d.hipX + Math.cos(d.angle) * d.reach,
+        y: (d.hipY + Math.sin(d.angle) * d.reach) * side,
+      },
+      len: d.reach * 0.6, // femur and tibia length (equal)
+      foot: { x: 0, y: 0 },
+      from: null,
+      to: null,
+      stepT: 0,
+      stepDur: 0.1,
+      stepping: false,
+    })
+  })
+}
 
-// Short pedipalps near the front, and a rear spinneret point on the
-// abdomen — small anatomical details a real spider silhouette needs.
-const pedipalps = [legPath({ x: 122, y: 94 }, { x: 137, y: 83 }, -4, 1), legPath({ x: 122, y: 106 }, { x: 137, y: 117 }, 4, -1)]
-const rearPoint = 'M 70 93 L 58 100 L 70 107 Z'
-const fangs = ['M 136 96 L 143 98.5 L 136 100 Z', 'M 136 104 L 143 101.5 L 136 100 Z']
+const mouse = { x: -9999, y: -9999 }
+let raf = 0
+let last = 0
+let ctx = null
+let dpr = 1
+let reduced = false
 
-// Dorsal chevron markings — the classic orb-weaver "folium" pattern,
-// front-to-back along the abdomen's midline. Each mark shrinks toward the
-// rear so it stays inside the abdomen's ellipse instead of poking past it.
-const chevronSpecs = [
-  { cx: 96, halfY: 8, back: 6, front: 4 },
-  { cx: 86, halfY: 7, back: 5, front: 4 },
-  { cx: 76, halfY: 6, back: 3, front: 3 },
-]
-const chevrons = chevronSpecs.map((c) => `M ${c.cx - c.back} ${100 - c.halfY} L ${c.cx + c.front} 100 L ${c.cx - c.back} ${100 + c.halfY}`)
-
-// Small eye cluster near the front of the cephalothorax — two larger main
-// eyes plus four smaller ones, the way real jumping-spider portraits read.
-const mainEyes = [{ x: 124, y: 95, r: 2.8 }, { x: 124, y: 105, r: 2.8 }]
-const minorEyes = [
-  { x: 129, y: 91, r: 1.8 },
-  { x: 129, y: 109, r: 1.8 },
-  { x: 133, y: 97, r: 1.5 },
-  { x: 133, y: 103, r: 1.5 },
-]
-
-const x = ref(0)
-const y = ref(0)
-const angle = ref(0)
-const duration = ref(0)
-const isWalking = ref(false)
-const reducedMotion = ref(false)
-const ready = ref(false)
-
-let timer = null
-
-function rand(min, max) {
-  return Math.random() * (max - min) + min
+function toWorld(p) {
+  const c = Math.cos(spider.heading)
+  const s = Math.sin(spider.heading)
+  return { x: spider.x + p.x * c - p.y * s, y: spider.y + p.x * s + p.y * c }
 }
 
 function pickTarget() {
   const w = window.innerWidth
   const h = window.innerHeight
-  return {
-    x: rand(MARGIN, Math.max(MARGIN + 1, w - MARGIN)),
-    y: rand(MARGIN, Math.max(MARGIN + 1, h - MARGIN)),
+  // Short bursts, like a real spider: mostly 80-380px away.
+  for (let i = 0; i < 12; i++) {
+    const a = rand(0, Math.PI * 2)
+    const r = rand(80, 380)
+    const x = spider.x + Math.cos(a) * r
+    const y = spider.y + Math.sin(a) * r
+    if (x > MARGIN && x < w - MARGIN && y > MARGIN && y < h - MARGIN) return { x, y }
+  }
+  return { x: rand(MARGIN, w - MARGIN), y: rand(MARGIN, h - MARGIN) }
+}
+
+function startWalk(target, speed, flee = false) {
+  spider.target = target
+  spider.maxSpeed = speed
+  spider.mode = 'walk'
+  spider.flee = flee
+}
+
+function resize() {
+  const c = canvas.value
+  if (!c) return
+  dpr = Math.min(window.devicePixelRatio || 1, 2)
+  c.width = Math.floor(window.innerWidth * dpr)
+  c.height = Math.floor(window.innerHeight * dpr)
+  c.style.width = window.innerWidth + 'px'
+  c.style.height = window.innerHeight + 'px'
+  ctx = c.getContext('2d')
+  spider.x = clamp(spider.x, MARGIN, window.innerWidth - MARGIN)
+  spider.y = clamp(spider.y, MARGIN, window.innerHeight - MARGIN)
+}
+
+// ---- simulation ---------------------------------------------------------
+function update(dt, now) {
+  spider.t += dt
+
+  // Scurry away from the cursor.
+  const md = Math.hypot(mouse.x - spider.x, mouse.y - spider.y)
+  if (md < FLEE_RADIUS && !spider.flee) {
+    const a = Math.atan2(spider.y - mouse.y, spider.x - mouse.x) + rand(-0.5, 0.5)
+    const w = window.innerWidth
+    const h = window.innerHeight
+    startWalk(
+      {
+        x: clamp(spider.x + Math.cos(a) * 260, MARGIN, w - MARGIN),
+        y: clamp(spider.y + Math.sin(a) * 260, MARGIN, h - MARGIN),
+      },
+      FLEE_SPEED,
+      true,
+    )
+  }
+
+  if (spider.mode === 'rest') {
+    spider.speed = Math.max(0, spider.speed - ACCEL * 2 * dt)
+    if (now > spider.restUntil) {
+      startWalk(pickTarget(), rand(70, 150))
+    }
+  } else {
+    const dx = spider.target.x - spider.x
+    const dy = spider.target.y - spider.y
+    const dist = Math.hypot(dx, dy)
+    const want = Math.atan2(dy, dx)
+    const diff = angleDiff(spider.heading, want)
+    const maxTurn = TURN_RATE * dt
+    spider.heading += clamp(diff, -maxTurn, maxTurn)
+
+    // Turn mostly in place when facing away, slow down near the target.
+    const facing = Math.max(0, Math.cos(diff))
+    const brake = clamp(dist / 60, 0.25, 1)
+    const desired = spider.maxSpeed * facing * facing * brake
+    if (spider.speed < desired) spider.speed = Math.min(desired, spider.speed + ACCEL * dt)
+    else spider.speed = Math.max(desired, spider.speed - ACCEL * 1.5 * dt)
+
+    if (dist < 6) {
+      spider.mode = 'rest'
+      spider.flee = false
+      // Real spiders freeze, sometimes for a while.
+      spider.restUntil = now + rand(0.7, 4.2)
+    }
+  }
+
+  spider.x += Math.cos(spider.heading) * spider.speed * dt
+  spider.y += Math.sin(spider.heading) * spider.speed * dt
+
+  // Legs.
+  const moving = spider.speed > 5
+  const stepDur = clamp(9 / (spider.speed + 40), 0.06, 0.16)
+  const vx = Math.cos(spider.heading) * spider.speed
+  const vy = Math.sin(spider.heading) * spider.speed
+
+  for (const leg of legs) {
+    if (leg.stepping) {
+      leg.stepT += dt / leg.stepDur
+      // Keep re-aiming the landing spot so the foot lands ahead of the body.
+      const ideal = toWorld(leg.rest)
+      leg.to = { x: ideal.x + vx * leg.stepDur * 0.9, y: ideal.y + vy * leg.stepDur * 0.9 }
+      if (leg.stepT >= 1) {
+        leg.stepping = false
+        leg.foot = { ...leg.to }
+      } else {
+        const e = leg.stepT * leg.stepT * (3 - 2 * leg.stepT)
+        leg.foot = {
+          x: leg.from.x + (leg.to.x - leg.from.x) * e,
+          y: leg.from.y + (leg.to.y - leg.from.y) * e,
+        }
+      }
+    }
+  }
+
+  for (const leg of legs) {
+    if (leg.stepping) continue
+    const ideal = toWorld(leg.rest)
+    const off = Math.hypot(leg.foot.x - ideal.x, leg.foot.y - ideal.y)
+    const threshold = moving ? LEG_DEFS[leg.index].reach * 0.26 : 3
+    if (off < threshold) continue
+    // Only one tetrapod group in the air at a time.
+    const otherInAir = legs.some((l) => l.stepping && l.group !== leg.group)
+    if (otherInAir) continue
+    leg.stepping = true
+    leg.stepT = 0
+    leg.stepDur = moving ? stepDur : 0.14
+    leg.from = { ...leg.foot }
+    leg.to = { ...ideal }
   }
 }
 
-function step() {
-  const t = pickTarget()
-  const dx = t.x - x.value
-  const dy = t.y - y.value
-  const dist = Math.hypot(dx, dy)
+// ---- rendering ----------------------------------------------------------
+function knee(hip, foot, len, side, lift) {
+  const dx = foot.x - hip.x
+  const dy = foot.y - hip.y
+  const d = Math.min(Math.hypot(dx, dy), len * 1.98)
+  const mx = (hip.x + foot.x) / 2
+  const my = (hip.y + foot.y) / 2
+  // Seen from above, the raised knee shows as a bend outward from the body.
+  const h = Math.sqrt(Math.max(0, len * len - (d / 2) * (d / 2)))
+  const n = Math.hypot(dx, dy) || 1
+  let px = -dy / n
+  let py = dx / n
+  // Point the bend away from the body's center line.
+  const cx = spider.x
+  const cy = spider.y
+  if ((mx + px - cx) ** 2 + (my + py - cy) ** 2 < (mx - px - cx) ** 2 + (my - py - cy) ** 2) {
+    px = -px
+    py = -py
+  }
+  const k = 0.55 + lift * 0.5
+  return { x: mx + px * h * k, y: my + py * h * k }
+}
 
-  angle.value = Math.atan2(dy, dx) * (180 / Math.PI)
-  duration.value = Math.max(dist / SPEED, 0.5)
-  isWalking.value = true
-  x.value = t.x
-  y.value = t.y
+function drawLeg(leg) {
+  const hip = toWorld(leg.hip)
+  const lift = leg.stepping ? Math.sin(Math.PI * leg.stepT) : 0
+  const k = knee(hip, leg.foot, leg.len, leg.side, lift)
 
-  timer = setTimeout(() => {
-    isWalking.value = false
-    timer = setTimeout(step, rand(MIN_PAUSE, MAX_PAUSE))
-  }, duration.value * 1000)
+  ctx.lineCap = 'round'
+  ctx.lineJoin = 'round'
+
+  // shadow
+  ctx.strokeStyle = 'rgba(0,0,0,0.35)'
+  ctx.lineWidth = 3.2
+  ctx.beginPath()
+  ctx.moveTo(hip.x + 2, hip.y + 3)
+  ctx.lineTo(k.x + 2 + lift * 3, k.y + 3 + lift * 4)
+  ctx.lineTo(leg.foot.x + 2 + lift * 4, leg.foot.y + 3 + lift * 6)
+  ctx.stroke()
+
+  // femur
+  ctx.strokeStyle = '#3d0909'
+  ctx.lineWidth = 3.4
+  ctx.beginPath()
+  ctx.moveTo(hip.x, hip.y)
+  ctx.lineTo(k.x, k.y)
+  ctx.stroke()
+  // tibia + tarsus
+  ctx.lineWidth = 2.2
+  ctx.beginPath()
+  ctx.moveTo(k.x, k.y)
+  ctx.lineTo(leg.foot.x, leg.foot.y)
+  ctx.stroke()
+
+  // highlight
+  ctx.strokeStyle = 'rgba(200,60,50,0.45)'
+  ctx.lineWidth = 1
+  ctx.beginPath()
+  ctx.moveTo(hip.x, hip.y)
+  ctx.lineTo(k.x, k.y)
+  ctx.lineTo(leg.foot.x, leg.foot.y)
+  ctx.stroke()
+
+  // knee joint
+  ctx.fillStyle = '#5a1010'
+  ctx.beginPath()
+  ctx.arc(k.x, k.y, 1.9, 0, Math.PI * 2)
+  ctx.fill()
+}
+
+function drawBody() {
+  const bob = spider.speed > 5 ? Math.sin(spider.t * 28) * 0.6 : Math.sin(spider.t * 2) * 0.25
+
+  ctx.save()
+  ctx.translate(spider.x, spider.y)
+  ctx.rotate(spider.heading)
+
+  // body shadow
+  ctx.fillStyle = 'rgba(0,0,0,0.35)'
+  ctx.beginPath()
+  ctx.ellipse(-10 + 3, 4, 16, 11, 0, 0, Math.PI * 2)
+  ctx.fill()
+
+  // abdomen
+  const ag = ctx.createRadialGradient(-16, -4, 2, -13, 0, 16)
+  ag.addColorStop(0, '#d23a2a')
+  ag.addColorStop(0.55, '#8a1414')
+  ag.addColorStop(1, '#2e0606')
+  ctx.fillStyle = ag
+  ctx.beginPath()
+  ctx.ellipse(-14 + bob * 0.5, bob * 0.4, 13.5, 10.5, 0, 0, Math.PI * 2)
+  ctx.fill()
+  ctx.strokeStyle = '#1f0404'
+  ctx.lineWidth = 1
+  ctx.stroke()
+
+  // folium chevrons
+  ctx.strokeStyle = 'rgba(25,4,4,0.55)'
+  ctx.lineWidth = 1.1
+  for (const [cx, hy] of [[-8, 6], [-13, 5.5], [-18, 4.5], [-22, 3]]) {
+    ctx.beginPath()
+    ctx.moveTo(cx - 3 + bob * 0.5, -hy)
+    ctx.lineTo(cx + 2 + bob * 0.5, 0)
+    ctx.lineTo(cx - 3 + bob * 0.5, hy)
+    ctx.stroke()
+  }
+
+  // pedicel
+  ctx.fillStyle = '#240505'
+  ctx.beginPath()
+  ctx.ellipse(-1.5, 0, 2.5, 2.2, 0, 0, Math.PI * 2)
+  ctx.fill()
+
+  // pedipalps
+  ctx.strokeStyle = '#3d0909'
+  ctx.lineWidth = 1.8
+  for (const s of [-1, 1]) {
+    const tw = Math.sin(spider.t * 6 + s) * 0.8
+    ctx.beginPath()
+    ctx.moveTo(6, 2.5 * s)
+    ctx.lineTo(10, 4.5 * s + tw)
+    ctx.lineTo(13, 3.5 * s + tw)
+    ctx.stroke()
+  }
+
+  // cephalothorax
+  const cg = ctx.createRadialGradient(3, -2, 1, 3, 0, 9)
+  cg.addColorStop(0, '#c33222')
+  cg.addColorStop(0.6, '#7a1111')
+  cg.addColorStop(1, '#2a0505')
+  ctx.fillStyle = cg
+  ctx.beginPath()
+  ctx.ellipse(3.5, 0, 7.5, 6.5, 0, 0, Math.PI * 2)
+  ctx.fill()
+  ctx.strokeStyle = '#1f0404'
+  ctx.stroke()
+
+  // chelicerae
+  ctx.fillStyle = '#1a0303'
+  for (const s of [-1, 1]) {
+    ctx.beginPath()
+    ctx.ellipse(10.2, 1.6 * s, 1.8, 1.3, 0, 0, Math.PI * 2)
+    ctx.fill()
+  }
+
+  // eyes
+  ctx.fillStyle = '#ff4b3b'
+  for (const s of [-1, 1]) {
+    ctx.beginPath()
+    ctx.arc(8, 1.6 * s, 1.3, 0, Math.PI * 2)
+    ctx.fill()
+  }
+  ctx.fillStyle = '#c23030'
+  for (const [ex, ey] of [[6.3, 3], [6.3, -3], [9.2, 3.2], [9.2, -3.2]]) {
+    ctx.beginPath()
+    ctx.arc(ex, ey, 0.75, 0, Math.PI * 2)
+    ctx.fill()
+  }
+  ctx.fillStyle = '#ffd9d0'
+  for (const s of [-1, 1]) {
+    ctx.beginPath()
+    ctx.arc(7.7, 1.6 * s - 0.4, 0.35, 0, Math.PI * 2)
+    ctx.fill()
+  }
+
+  ctx.restore()
+}
+
+function draw() {
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+  ctx.clearRect(0, 0, window.innerWidth, window.innerHeight)
+  ctx.globalAlpha = reduced ? 0.25 : 0.95
+  // back legs first so front legs overlap them
+  const order = [...legs].sort((a, b) => b.index - a.index)
+  for (const leg of order) drawLeg(leg)
+  drawBody()
+}
+
+function frame(ts) {
+  const now = ts / 1000
+  const dt = Math.min(0.05, last ? now - last : 0.016)
+  last = now
+  update(dt, now)
+  draw()
+  raf = requestAnimationFrame(frame)
+}
+
+function onMouse(e) {
+  mouse.x = e.clientX
+  mouse.y = e.clientY
+}
+function onLeave() {
+  mouse.x = -9999
+  mouse.y = -9999
 }
 
 onMounted(() => {
-  reducedMotion.value = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  resize()
+  spider.x = rand(MARGIN * 2, window.innerWidth - MARGIN * 2)
+  spider.y = rand(MARGIN * 2, window.innerHeight - MARGIN * 2)
+  spider.heading = rand(0, Math.PI * 2)
+  for (const leg of legs) leg.foot = toWorld(leg.rest)
 
-  if (reducedMotion.value) {
-    x.value = MARGIN
-    y.value = MARGIN
-    ready.value = true
+  window.addEventListener('resize', resize)
+  if (reduced) {
+    draw()
     return
   }
-
-  const start = pickTarget()
-  x.value = start.x
-  y.value = start.y
-  ready.value = true
-  timer = setTimeout(step, rand(300, 1200))
+  spider.restUntil = performance.now() / 1000 + rand(0.4, 1.5)
+  window.addEventListener('mousemove', onMouse, { passive: true })
+  document.addEventListener('mouseleave', onLeave)
+  raf = requestAnimationFrame(frame)
 })
 
 onBeforeUnmount(() => {
-  if (timer) clearTimeout(timer)
+  cancelAnimationFrame(raf)
+  window.removeEventListener('resize', resize)
+  window.removeEventListener('mousemove', onMouse)
+  document.removeEventListener('mouseleave', onLeave)
 })
 </script>
 
 <template>
-  <div
-    v-if="ready"
-    class="pointer-events-none fixed left-0 top-0 z-30"
-    aria-hidden="true"
-    :style="{
-      width: SIZE + 'px',
-      height: SIZE + 'px',
-      opacity: reducedMotion ? 0.1 : 0.92,
-      transform: `translate(${x - SIZE / 2}px, ${y - SIZE / 2}px) rotate(${angle}deg)`,
-      transition: reducedMotion ? 'none' : `transform ${duration}s linear`,
-    }"
-  >
-    <svg viewBox="0 0 200 200" class="h-full w-full" xmlns="http://www.w3.org/2000/svg">
-      <defs>
-        <radialGradient id="spiderBody" cx="38%" cy="32%" r="75%">
-          <stop offset="0%" stop-color="#d13a28" />
-          <stop offset="55%" stop-color="#8a1414" />
-          <stop offset="100%" stop-color="#330707" />
-        </radialGradient>
-      </defs>
-
-      <g>
-        <path v-for="(leg, i) in legs" :key="i" :d="leg.d" fill="#4a0d0d" stroke="#240505" stroke-width="1">
-          <animateTransform
-            v-if="isWalking && !reducedMotion"
-            attributeName="transform"
-            type="rotate"
-            :values="`-9 ${leg.pivot}; 9 ${leg.pivot}; -9 ${leg.pivot}`"
-            :dur="GAIT_DUR"
-            :begin="leg.phase"
-            repeatCount="indefinite"
-          />
-        </path>
-      </g>
-
-      <path :d="rearPoint" fill="#5a0e0e" stroke="#240505" stroke-width="1" />
-      <ellipse cx="88" cy="100" rx="20" ry="16" fill="url(#spiderBody)" stroke="#240505" stroke-width="1.5" />
-
-      <path v-for="(d, i) in chevrons" :key="`chev-${i}`" :d="d" fill="none" stroke="#240505" stroke-width="1.2" opacity="0.4" />
-
-      <ellipse cx="103" cy="100" rx="4.5" ry="5" fill="#2a0606" />
-
-      <path v-for="(d, i) in pedipalps" :key="`palp-${i}`" :d="d" fill="#4a0d0d" stroke="#240505" stroke-width="1" />
-      <ellipse cx="114" cy="100" rx="10" ry="9" fill="url(#spiderBody)" stroke="#240505" stroke-width="1.5" />
-      <path v-for="(d, i) in fangs" :key="`fang-${i}`" :d="d" fill="#1a0404" />
-
-      <circle v-for="(eye, i) in minorEyes" :key="`minor-${i}`" :cx="eye.x" :cy="eye.y" :r="eye.r" fill="#c23030" />
-      <circle v-for="(eye, i) in mainEyes" :key="`main-${i}`" :cx="eye.x" :cy="eye.y" :r="eye.r" fill="#ff4b3b" />
-      <circle v-for="(eye, i) in mainEyes" :key="`glint-${i}`" :cx="eye.x - 0.8" :cy="eye.y - 0.8" :r="0.7" fill="#ffd9d0" />
-    </svg>
-  </div>
+  <canvas ref="canvas" class="pointer-events-none fixed left-0 top-0 z-30" aria-hidden="true"></canvas>
 </template>
